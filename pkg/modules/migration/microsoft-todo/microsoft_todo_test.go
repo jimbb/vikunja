@@ -17,6 +17,7 @@
 package microsofttodo
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -258,4 +259,53 @@ func TestGetMicrosoftTodoDataItemLimit(t *testing.T) {
 	_, err := getMicrosoftTodoData("token")
 	var limitErr *migration.ErrImportItemLimitExceeded
 	require.ErrorAs(t, err, &limitErr)
+}
+
+func TestConvertCategories(t *testing.T) {
+	var parsed task
+	err := json.Unmarshal([]byte(`{"title":"From JSON","categories":["Work","Urgent"]}`), &parsed)
+	require.NoError(t, err)
+
+	data := []*project{
+		{
+			DisplayName: "Project 1",
+			Tasks: []*task{
+				&parsed,
+				{
+					Title:      "Second",
+					Status:     "notStarted",
+					Categories: []string{"Work", "", "Work"},
+				},
+			},
+		},
+		{
+			DisplayName: "Project 2",
+			Tasks: []*task{
+				{
+					Title:      "Cross-project",
+					Status:     "notStarted",
+					Categories: []string{"Urgent", "Personal"},
+				},
+			},
+		},
+	}
+
+	got, err := convertMicrosoftTodoData(data)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+
+	t1 := got[1].Tasks[0]
+	t2 := got[1].Tasks[1]
+	t3 := got[2].Tasks[0]
+
+	require.Len(t, t1.Labels, 2)
+	assert.Equal(t, "Work", t1.Labels[0].Title)
+	assert.Equal(t, "Urgent", t1.Labels[1].Title)
+
+	require.Len(t, t2.Labels, 1)
+	assert.Same(t, t1.Labels[0], t2.Labels[0])
+
+	require.Len(t, t3.Labels, 2)
+	assert.Same(t, t1.Labels[1], t3.Labels[0])
+	assert.Equal(t, "Personal", t3.Labels[1].Title)
 }

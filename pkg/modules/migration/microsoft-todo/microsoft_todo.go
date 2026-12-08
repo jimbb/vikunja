@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,7 @@ type task struct {
 	Recurrence           *recurrence       `json:"recurrence"`
 	ReminderDateTime     *dateTimeTimeZone `json:"reminderDateTime"`
 	CompletedDateTime    *dateTimeTimeZone `json:"completedDateTime"`
+	Categories           []string          `json:"categories"`
 }
 type dateTimeTimeZone struct {
 	DateTime string `json:"dateTime"`
@@ -284,6 +286,7 @@ func getMicrosoftTodoData(token string) (microsoftTodoData []*project, err error
 func convertMicrosoftTodoData(todoData []*project) (vikunjsStructure []*models.ProjectWithTasksAndBuckets, err error) {
 
 	var pseudoParentID int64 = 1
+	labels := make(map[string]*models.Label)
 
 	// One project with all child projects
 	vikunjsStructure = []*models.ProjectWithTasksAndBuckets{
@@ -333,6 +336,23 @@ func convertMicrosoftTodoData(todoData []*project) (vikunjsStructure []*models.P
 			// Description
 			if t.Body != nil && t.Body.ContentType == "text" {
 				task.Description = t.Body.Content
+			}
+
+			// Categories
+			for _, cat := range t.Categories {
+				if cat == "" {
+					continue
+				}
+				label, exists := labels[cat]
+				if !exists {
+					label = &models.Label{
+						Title: cat,
+					}
+					labels[cat] = label
+				}
+				if !slices.Contains(task.Labels, label) {
+					task.Labels = append(task.Labels, label)
+				}
 			}
 
 			// Priority
