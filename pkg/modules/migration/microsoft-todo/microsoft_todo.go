@@ -21,9 +21,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +73,13 @@ type task struct {
 	Recurrence           *recurrence       `json:"recurrence"`
 	ReminderDateTime     *dateTimeTimeZone `json:"reminderDateTime"`
 	CompletedDateTime    *dateTimeTimeZone `json:"completedDateTime"`
+	ChecklistItems       []*checklistItem  `json:"checklistItems"`
+}
+type checklistItem struct {
+	ID              string    `json:"id"`
+	DisplayName     string    `json:"displayName"`
+	IsChecked       bool      `json:"isChecked"`
+	CreatedDateTime time.Time `json:"createdDateTime"`
 }
 type dateTimeTimeZone struct {
 	DateTime string `json:"dateTime"`
@@ -245,7 +254,7 @@ func getMicrosoftTodoData(token string) (microsoftTodoData []*project, err error
 	}
 
 	for _, project := range projects.Value {
-		link := "lists/" + project.ID + "/tasks"
+		link := "lists/" + project.ID + "/tasks?$expand=checklistItems"
 		project.Tasks = []*task{}
 
 		// Microsoft's Graph API has pagination, so we're going through all pages to get all tasks
@@ -333,6 +342,13 @@ func convertMicrosoftTodoData(todoData []*project) (vikunjsStructure []*models.P
 			// Description
 			if t.Body != nil && t.Body.ContentType == "text" {
 				task.Description = t.Body.Content
+			}
+
+			if steps := checklistHTML(t.ChecklistItems); steps != "" {
+				if task.Description != "" {
+					task.Description += "\n\n"
+				}
+				task.Description += steps
 			}
 
 			// Priority
@@ -450,4 +466,34 @@ func (m *Migration) Migrate(user *user.User) (err error) {
 	log.Debugf("[Microsoft Todo Migration] Microsoft Todo migration done for user %d", user.ID)
 
 	return
+}
+
+func checklistHTML(items []*checklistItem) string {
+	ordered := make([]*checklistItem, 0, len(items))
+	for _, item := range items {
+		if item != nil {
+			ordered = append(ordered, item)
+		}
+	}
+	if len(ordered) == 0 {
+		return ""
+	}
+
+	slices.SortStableFunc(ordered, func(a, b *checklistItem) int {
+		return a.CreatedDateTime.Compare(b.CreatedDateTime)
+	})
+
+	var b strings.Builder
+	b.WriteString(`<ul data-type="taskList">`)
+	for _, item := range ordered {
+		if item.IsChecked {
+			b.WriteString(`<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>`)
+		} else {
+			b.WriteString(`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>`)
+		}
+		b.WriteString(html.EscapeString(item.DisplayName))
+		b.WriteString(`</p></div></li>`)
+	}
+	b.WriteString(`</ul>`)
+	return b.String()
 }

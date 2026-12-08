@@ -259,3 +259,101 @@ func TestGetMicrosoftTodoDataItemLimit(t *testing.T) {
 	var limitErr *migration.ErrImportItemLimitExceeded
 	require.ErrorAs(t, err, &limitErr)
 }
+
+func TestGetMicrosoftTodoDataExpandsChecklistItems(t *testing.T) {
+	var seenQueries []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lists/delta":
+			_, _ = w.Write([]byte(`{"value":[{"id":"l1","displayName":"List 1"}]}`))
+		case "/lists/l1/tasks":
+			seenQueries = append(seenQueries, r.URL.RawQuery)
+			if r.URL.Query().Get("page") == "" {
+				_, _ = w.Write([]byte(`{"value":[{"id":"t1","title":"First","checklistItems":[{"id":"c1","displayName":"Step 1","isChecked":true,"createdDateTime":"2026-04-01T01:00:00Z"}]}],"@odata.nextLink":"` + srv.URL + `/lists/l1/tasks?$expand=checklistItems&page=2"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"t2","title":"Second"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	prevPrefix := apiPrefix
+	apiPrefix = srv.URL + "/"
+	t.Cleanup(func() { apiPrefix = prevPrefix })
+
+	got, err := getMicrosoftTodoData("token")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"$expand=checklistItems",
+		"$expand=checklistItems&page=2",
+	}, seenQueries)
+	require.Len(t, got, 1)
+	require.Len(t, got[0].Tasks, 2)
+	require.Len(t, got[0].Tasks[0].ChecklistItems, 1)
+	assert.Equal(t, "Step 1", got[0].Tasks[0].ChecklistItems[0].DisplayName)
+	assert.True(t, got[0].Tasks[0].ChecklistItems[0].IsChecked)
+}
+
+func TestConvertChecklistItems(t *testing.T) {
+	t1 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 4, 1, 11, 0, 0, 0, time.UTC)
+
+	data := []*project{
+		{
+			DisplayName: "Project",
+			Tasks: []*task{
+				{
+					Title:  "With body",
+					Status: "notStarted",
+					Body: &body{
+						Content:     "Task notes",
+						ContentType: "text",
+					},
+					ChecklistItems: []*checklistItem{
+						{
+							DisplayName:     "Second <step>",
+							IsChecked:       false,
+							CreatedDateTime: t2,
+						},
+						{
+							DisplayName:     `First & "done"`,
+							IsChecked:       true,
+							CreatedDateTime: t1,
+						},
+					},
+				},
+				{
+					Title:  "Without body",
+					Status: "notStarted",
+					ChecklistItems: []*checklistItem{
+						{
+							DisplayName:     "Only step",
+							IsChecked:       false,
+							CreatedDateTime: t1,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got, err := convertMicrosoftTodoData(data)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Len(t, got[1].Tasks, 2)
+
+	expectedWithBody := "Task notes\n\n" +
+		`<ul data-type="taskList">` +
+		`<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>First &amp; &#34;done&#34;</p></div></li>` +
+		`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Second &lt;step&gt;</p></div></li>` +
+		`</ul>`
+	assert.Equal(t, expectedWithBody, got[1].Tasks[0].Description)
+
+	expectedWithoutBody := `<ul data-type="taskList">` +
+		`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Only step</p></div></li>` +
+		`</ul>`
+	assert.Equal(t, expectedWithoutBody, got[1].Tasks[1].Description)
+}
